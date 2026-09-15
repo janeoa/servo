@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock};
 
 use app_units::{AU_PER_PX, Au};
 use clip::Clip;
-pub(crate) use clip::ClipId;
+pub(crate) use clip::{ClipId, StackingContextTreeClipStore};
 use euclid::{Box2D, Point2D, Rect, Scale, SideOffsets2D, Size2D, UnknownUnit, Vector2D};
 use fonts::{FontMetrics, ShapedTextSlice};
 use gradient::WebRenderGradient;
@@ -56,7 +56,7 @@ use webrender_api::{
 };
 use wr::units::LayoutVector2D;
 
-use crate::context::{ImageResolver, ResolvedImage};
+use crate::context::{ImageResolver, RasterDecodeCandidate, ResolvedImage};
 use crate::display_list::background::BackgroundPainter;
 use crate::display_list::conversions::FilterToWebRender;
 pub(crate) use crate::display_list::conversions::ToWebRender;
@@ -210,6 +210,39 @@ impl InspectorHighlight {
 }
 
 impl DisplayListBuilder<'_> {
+    #[expect(clippy::too_many_arguments)]
+    fn register_raster_decode_candidate(
+        &self,
+        image: &net_traits::image_cache::Image,
+        size: DeviceIntSize,
+        bounds: LayoutRect,
+        clip_rect: LayoutRect,
+        spatial_id: ScrollTreeNodeId,
+        clip_id: ClipId,
+        image_rendering: ComputedImageRendering,
+    ) {
+        let net_traits::image_cache::Image::Encoded(source) = image else {
+            return;
+        };
+        // Leave pixelated and crisp-edges scaling to WebRender.
+        let size = if image_rendering == ComputedImageRendering::Auto {
+            size
+        } else {
+            DeviceIntSize::new(source.metadata.width as i32, source.metadata.height as i32)
+        };
+        self.image_resolver
+            .raster_decode_candidates
+            .lock()
+            .push(RasterDecodeCandidate {
+                id: source.id,
+                size,
+                bounds,
+                clip_rect,
+                spatial_id,
+                clip_id,
+            });
+    }
+
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn build(
         stacking_context_tree: &mut StackingContextTree,
@@ -973,20 +1006,19 @@ impl PaintTraversalHandler for DisplayListBuilder<'_> {
         let image_key = if let Some(source) = &fragment.encoded_source {
             let size = fragment.base.rect().size;
             let scale = self.device_pixel_ratio.get();
-            // Return scaled dimentions if set to auto, and fallback to original if pixelated/crisp-edges
-            // As currently only auto-Lanczos3 is covered (TODO: add support for pixelated instead of fallback)
-            let requested = if *style.get_image_rendering() == ComputedImageRendering::Auto {
-                DeviceIntSize::new(
-                    (size.width.to_f32_px() * scale).ceil() as i32,
-                    (size.height.to_f32_px() * scale).ceil() as i32,
-                )
-            } else {
-                DeviceIntSize::new(source.metadata.width as i32, source.metadata.height as i32)
-            };
-            self.image_resolver
-                .raster_decode_demands
-                .lock()
-                .push((source.id, requested));
+            let requested = DeviceIntSize::new(
+                (size.width.to_f32_px() * scale).ceil() as i32,
+                (size.height.to_f32_px() * scale).ceil() as i32,
+            );
+            self.register_raster_decode_candidate(
+                &net_traits::image_cache::Image::Encoded(source.clone()),
+                requested,
+                rect,
+                common.clip_rect,
+                state.spatial_id,
+                state.clip_id,
+                *style.get_image_rendering(),
+            );
             self.image_resolver
                 .image_cache
                 .demand_driven_raster_image_key(source.id)
@@ -2109,16 +2141,24 @@ impl<'a> BuilderForBoxFragment<'a> {
                         }
                     });
 
-                    let Some(image_key) = builder.image_resolver.image_key_from_cached_image(
-                        &image,
-                        preferred_size.unwrap_or(default_size),
-                        *style.get_image_rendering(),
-                        node,
-                    ) else {
-                        continue;
-                    };
-
                     if let Some(layer) = layer {
+                        let requested_size = preferred_size.unwrap_or(default_size);
+                        builder.register_raster_decode_candidate(
+                            &image,
+                            requested_size,
+                            layer.bounds,
+                            layer.common.clip_rect,
+                            painter.scroll_tree_node_id(builder, state, index),
+                            state.clip_id,
+                            *style.get_image_rendering(),
+                        );
+                        let Some(image_key) = builder.image_resolver.image_key_from_cached_image(
+                            &image,
+                            requested_size,
+                            node,
+                        ) else {
+                            continue;
+                        };
                         let needs_blending = layer.blend_mode != BackgroundBlendMode::Normal;
                         if needs_blending {
                             push_stacking_context(builder, layer.blend_mode, Default::default());
@@ -2360,12 +2400,20 @@ impl<'a> BuilderForBoxFragment<'a> {
             Ok(ResolvedImage::Image { image, size, .. }) => {
                 let scale = builder.device_pixel_ratio.get();
                 let raster_size = Size2D::new(size.width * scale, size.height * scale).to_i32();
-                let Some(key) = builder.image_resolver.image_key_from_cached_image(
+                builder.register_raster_decode_candidate(
                     &image,
                     raster_size,
+                    border_image_area.to_box2d(),
+                    common.clip_rect,
+                    state.spatial_id,
+                    state.clip_id,
                     *style.get_image_rendering(),
-                    node,
-                ) else {
+                );
+                let Some(key) =
+                    builder
+                        .image_resolver
+                        .image_key_from_cached_image(&image, raster_size, node)
+                else {
                     return false;
                 };
 
