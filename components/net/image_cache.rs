@@ -539,8 +539,7 @@ struct DemandDrivenRasterEntry {
     // Unlike current_counter, this changes only when demand is withdrawn.
     demand_epoch: RasterDecodeRequestCounter,
     failed_target: Option<ImageMetadata>,
-    /// The last complete viewport-demand update in which this image was active.
-    last_active_epoch: u64,
+    lru_last_active_epoch: u64,
 }
 
 fn select_inactive_raster_evictions(
@@ -810,7 +809,7 @@ impl ImageCacheStore {
                 Some((
                     id,
                     entry.target_image_metadata.is_some(),
-                    entry.last_active_epoch,
+                    entry.lru_last_active_epoch,
                     image.bytes.len() as u64,
                 ))
             })
@@ -835,7 +834,7 @@ impl ImageCacheStore {
             evicted_bytes += image_bytes;
             debug!(
                 "Evicting demand-decoded raster {id:?}: resolution {:?}, {} bytes, last active epoch {}",
-                image.decoded_resolution, image_bytes, entry.last_active_epoch
+                image.decoded_resolution, image_bytes, entry.lru_last_active_epoch
             );
         }
 
@@ -1081,7 +1080,7 @@ impl ImageCacheStore {
                         decoding: None,
                         demand_epoch: RasterDecodeRequestCounter::default(),
                         failed_target: None,
-                        last_active_epoch: 0,
+                        lru_last_active_epoch: 0,
                     },
                 );
                 ImageResponse::Loaded(Image::Encoded(source), url.unwrap())
@@ -1533,7 +1532,7 @@ impl ImageCache for ImageCacheImpl {
             decode_state.update_target(requirements.get(&id).copied());
             let target = decode_state.target_image_metadata;
             if let Some(target) = target {
-                decode_state.last_active_epoch = usage_epoch;
+                decode_state.lru_last_active_epoch = usage_epoch;
                 if decode_state
                     .current_decoded_scaled_image
                     .as_ref()
