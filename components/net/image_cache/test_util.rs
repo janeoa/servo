@@ -53,6 +53,7 @@ impl DemandDecodeTestCache {
                 pending_loads: AllPendingLoads::new(),
                 completed_loads: HashMap::new(),
                 encoded_raster_images: FxHashMap::default(),
+                raster_usage_epoch: 0,
                 cache_clear_count: 0,
                 raster_decode_callback: None,
                 vector_images: FxHashMap::default(),
@@ -86,6 +87,7 @@ impl DemandDecodeTestCache {
                 decoding: None,
                 demand_epoch: RasterDecodeRequestCounter::default(),
                 failed_target: None,
+                lru_last_active_epoch: 0,
             },
         );
     }

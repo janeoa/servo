@@ -628,12 +628,15 @@ pub fn load_from_memory(buffer: &[u8], cors_status: CorsStatus) -> Option<Raster
     load_from_memory_with_target(buffer, cors_status, None)
 }
 
-/// Read the natural dimensions and animation status without decoding pixels.
-pub fn image_metadata_from_memory(buffer: &[u8]) -> Option<(ImageMetadata, bool)> {
+/// Read the oriented natural dimensions of a static raster without decoding pixels.
+pub fn static_image_metadata_from_memory(buffer: &[u8]) -> Option<ImageMetadata> {
     let format = detect_image_format(buffer).ok()?;
     let decoder = decoding::DefaultImageDecoder::make_decoder(format, buffer).ok()?;
-    let (width, height) = decoder.dimensions();
-    Some((ImageMetadata { width, height }, decoder.is_animated()))
+    if decoder.is_animated() {
+        return None;
+    }
+    let (width, height) = decoding::oriented_dimensions(decoder.decoder());
+    Some(ImageMetadata { width, height })
 }
 
 /// Decode static images at an aspect-preserving display resolution. Animated images
@@ -889,6 +892,46 @@ mod test {
             .write_image(&data, width, height, image::ExtendedColorType::Rgba8)
             .unwrap();
         bytes
+    }
+
+    #[test]
+    fn metadata_probe_and_exact_decode_agree_on_exif_orientation() {
+        use image::ImageEncoder;
+        use image::codecs::jpeg::JpegEncoder;
+
+        use super::{
+            CorsStatus, ImageMetadata, load_from_memory_at_size, static_image_metadata_from_memory,
+        };
+
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut bytes);
+        // Little-endian TIFF IFD with Orientation = 6 (rotate 90 degrees).
+        encoder
+            .set_exif_metadata(
+                b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00"
+                    .to_vec(),
+            )
+            .unwrap();
+        encoder
+            .write_image(
+                &[128; 64 * 128 * 3],
+                64,
+                128,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+
+        let natural = static_image_metadata_from_memory(&bytes).unwrap();
+        assert_eq!(
+            natural,
+            ImageMetadata {
+                width: 128,
+                height: 64,
+            }
+        );
+        let image = load_from_memory_at_size(&bytes, CorsStatus::Safe, natural).unwrap();
+        assert_eq!(image.metadata, natural);
+        assert_eq!(image.decoded_resolution, natural);
     }
 
     #[test]

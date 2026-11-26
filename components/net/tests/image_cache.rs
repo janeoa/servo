@@ -411,7 +411,7 @@ fn test_encoded_image_caches_original_decode_failure() {
 
 #[test]
 fn test_static_raster_metadata_without_pixel_decode() {
-    let (metadata, is_animated) = pixels::image_metadata_from_memory(&jpeg_image_bytes()).unwrap();
+    let metadata = pixels::static_image_metadata_from_memory(&jpeg_image_bytes()).unwrap();
     assert_eq!(
         metadata,
         ImageMetadata {
@@ -419,7 +419,6 @@ fn test_static_raster_metadata_without_pixel_decode() {
             height: 427
         }
     );
-    assert!(!is_animated);
 }
 
 fn svg_image_bytes() -> Vec<u8> {

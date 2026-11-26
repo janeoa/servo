@@ -10,7 +10,7 @@ use std::{cmp, fmt, vec};
 use image::codecs::{bmp, gif, ico, jpeg, png, webp};
 use image::error::ImageFormatHint;
 use image::imageops::{self, FilterType};
-use image::metadata::LoopCount;
+use image::metadata::{LoopCount, Orientation};
 use image::{
     AnimationDecoder, DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageResult, Limits,
 };
@@ -195,7 +195,6 @@ pub(crate) struct DefaultImageDecoder<'a> {
 pub(crate) trait ServoImageDecoder<'a>: Sized + std::fmt::Debug {
     /// Create a decoder for a `format` from a `buffer`.
     fn make_decoder(format: ImageFormat, buffer: &'a [u8]) -> ImageResult<Self>;
-    fn dimensions(&self) -> (u32, u32);
     fn is_animated(&self) -> bool;
     /// Return the created decoder in `impl ImageDecoder`
     fn decoder(self) -> impl ImageDecoder;
@@ -235,10 +234,6 @@ impl<'a> ServoImageDecoder<'a> for DefaultImageDecoder<'a> {
         Ok(DefaultImageDecoder { decoder })
     }
 
-    fn dimensions(&self) -> (u32, u32) {
-        self.decoder.dimensions()
-    }
-
     fn is_animated(&self) -> bool {
         match &self.decoder {
             GenericImageDecoder::Apng(_) | GenericImageDecoder::Gif(_) => true,
@@ -256,6 +251,19 @@ impl<'a> ServoImageDecoder<'a> for DefaultImageDecoder<'a> {
 
     fn animated_decoder(self) -> impl AnimationDecoder<'a> {
         self.decoder
+    }
+}
+
+pub(crate) fn oriented_dimensions(mut decoder: impl ImageDecoder) -> (u32, u32) {
+    let (width, height) = decoder.dimensions();
+    match decoder.orientation() {
+        Ok(
+            Orientation::Rotate90 |
+            Orientation::Rotate270 |
+            Orientation::Rotate90FlipH |
+            Orientation::Rotate270FlipH,
+        ) => (height, width),
+        _ => (width, height),
     }
 }
 

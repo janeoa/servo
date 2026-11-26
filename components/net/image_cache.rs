@@ -27,8 +27,8 @@ use net_traits::{FetchResponseMsg, Metadata, NetworkError};
 use paint_api::{CrossProcessPaintApi, ImageUpdate, SerializableImageData};
 use parking_lot::Mutex;
 use pixels::{
-    CorsStatus, ImageFrame, ImageMetadata, PixelFormat, RasterImage, image_metadata_from_memory,
-    load_from_memory,
+    CorsStatus, ImageFrame, ImageMetadata, PixelFormat, RasterImage, load_from_memory,
+    static_image_metadata_from_memory,
 };
 use profile_traits::mem::{Report, ReportKind};
 use profile_traits::path;
@@ -129,14 +129,10 @@ fn decode_bytes_sync(
                     cors_status: cors,
                 })
             })
-    } else if pref!(image_layout_driven_decode_downscaling_enabled) {
-        image_metadata_from_memory(bytes).and_then(|(metadata, is_animated)| {
-            if is_animated {
-                load_from_memory(bytes, cors).map(DecodedImage::Raster)
-            } else {
-                Some(DecodedImage::Encoded(metadata, cors))
-            }
-        })
+    } else if pref!(image_layout_driven_decode_downscaling_enabled) &&
+        let Some(metadata) = static_image_metadata_from_memory(bytes)
+    {
+        Some(DecodedImage::Encoded(metadata, cors))
     } else {
         load_from_memory(bytes, cors).map(DecodedImage::Raster)
     };
@@ -1207,10 +1203,9 @@ impl ImageCacheStore {
             None => LoadResult::FailedToLoadOrDecode,
             Some(DecodedImage::Encoded(metadata, cors_status)) => {
                 if msg.cache_clear_count != self.cache_clear_count {
-                    self.pending_loads.remove(&msg.key);
                     return;
                 }
-                let Some(pending) = self.pending_loads.get_by_key_mut(&msg.key) else {
+                let Some(pending) = self.pending_loads.get_by_key(&msg.key) else {
                     return;
                 };
                 let ImageBytes::Complete(bytes) = &pending.bytes else {
@@ -1225,36 +1220,8 @@ impl ImageCacheStore {
                 )))
             },
             Some(DecodedImage::Raster(raster_image)) => {
-                // If the image an animation or the decode_downscale is not enabled -> use full decodes
-                if raster_image.loop_count.is_some() ||
-                    !pref!(image_layout_driven_decode_downscaling_enabled)
-                {
-                    self.load_image_with_keycache(PendingKey::RasterImage((msg.key, raster_image)));
-                    return;
-                }
-                // If the layout change spawned more events, drop current.
-                if msg.cache_clear_count != self.cache_clear_count {
-                    self.pending_loads.remove(&msg.key);
-                    return;
-                }
-                // Check if the image is in pending
-                // if not, then most likely its dropped
-                // Pending means the image has not reached WebRender key yet, but
-                let Some(pending) = self.pending_loads.get_by_key(&msg.key) else {
-                    return;
-                };
-                // Check if the bytes are still downloading (ImageBytes::InProgress)
-                let ImageBytes::Complete(bytes) = &pending.bytes else {
-                    return;
-                };
-                // This stores an Arc copy of a full encoded image for future on demand decodes
-                LoadResult::LoadedEncodedRaster(Arc::new(EncodedImage::new(
-                    msg.key,
-                    raster_image.metadata,
-                    raster_image.cors_status,
-                    pending.response_end,
-                    bytes.clone(),
-                )))
+                self.load_image_with_keycache(PendingKey::RasterImage((msg.key, raster_image)));
+                return;
             },
             Some(DecodedImage::Vector(vector_image_data)) => {
                 LoadResult::LoadedVectorImage(vector_image_data)
