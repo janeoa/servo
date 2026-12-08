@@ -2311,7 +2311,7 @@ mod raster_decode_visibility_tests {
                 hidpi_scale_factor: Scale::new(1.0),
                 device_size: Size2D::new(100.0, 100.0),
             },
-            LayoutSize::new(100.0, 1000.0),
+            LayoutRect::from_origin_and_size(LayoutPoint::zero(), LayoutSize::new(100.0, 1000.0)),
             TEST_PIPELINE_ID.into(),
             Default::default(),
             AxesScrollSensitivity {
